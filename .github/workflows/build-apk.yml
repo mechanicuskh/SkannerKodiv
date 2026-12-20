@@ -1,66 +1,61 @@
 name: Build Android APK
 
-on:
-workflow_dispatch:
-push:
-paths:
-- 'SkannerKodiv_Android_project.zip'
-- '.github/workflows/build-apk.yml'
+'on':
+  workflow_dispatch:
+  push:
 
 permissions:
-contents: read
+  contents: read
 
 jobs:
-build:
-runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-steps:
-  - name: Checkout repository
-    uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-  - name: Set up Java
-    uses: actions/setup-java@v4
-    with:
-      distribution: temurin
-      java-version: '17'
+      - name: Extract project archive
+        run: |
+          mkdir project
+          unzip SkannerKodiv_Android_project.zip -d project
 
-  - name: Extract project archive
-    run: |
-      mkdir project
-      unzip SkannerKodiv_Android_project.zip -d project
+      - name: Configure Java and Kotlin targets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
 
-  - name: Configure Java and Kotlin targets
-    run: |
-      python3 - <<'PY'
-      from pathlib import Path
+          p = Path("project/app/build.gradle.kts")
+          s = p.read_text()
 
-      p = Path("project/app/build.gradle.kts")
-      s = p.read_text()
+          if "sourceCompatibility = JavaVersion.VERSION_17" not in s:
+              marker = "    defaultConfig {"
+              replacement = '''    compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              defaultConfig {'''
+              if marker not in s:
+                  raise SystemExit("Не знайдено блок defaultConfig")
+              s = s.replace(marker, replacement, 1)
+              p.write_text(s)
+          PY
 
-      if "sourceCompatibility = JavaVersion.VERSION_17" not in s:
-          s = s.replace(
-              "    defaultConfig {",
-              '    compileOptions {\n'
-              '        sourceCompatibility = JavaVersion.VERSION_17\n'
-              '        targetCompatibility = JavaVersion.VERSION_17\n'
-              '    }\n'
-              '    kotlinOptions {\n'
-              '        jvmTarget = "17"\n'
-              '    }\n'
-              '    defaultConfig {',
-              1
-          )
+      - name: Build APK
+        working-directory: project
+        run: gradle assembleDebug
 
-      p.write_text(s)
-      PY
-
-  - name: Build APK
-    working-directory: project
-    run: gradle assembleDebug
-
-  - name: Upload APK
-    uses: actions/upload-artifact@v4
-    with:
-      name: SkannerKodiv-APK
-      path: project/app/build/outputs/apk/debug/app-debug.apk
-      if-no-files-found: error
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkannerKodiv-APK
+          path: project/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

@@ -23,7 +23,7 @@ jobs:
       - name: Extract project archive
         run: |
           mkdir project
-          unzip SkannerKodiv_Selection_Buttons_Bigger.zip -d project
+          unzip SkannerKodiv_Selection_Visible_Fix.zip -d project
 
       - name: Configure Java and Kotlin targets
         run: |

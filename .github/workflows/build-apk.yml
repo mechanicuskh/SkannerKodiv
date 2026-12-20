@@ -23,7 +23,7 @@ jobs:
       - name: Extract project archive
         run: |
           mkdir project
-          unzip SkannerKodiv_Friendly_GUI_Real.zip -d project
+          unzip SkannerKodiv_Friendly_GUI_Real_Fix1.zip -d project
 
       - name: Configure Java and Kotlin targets
         run: |

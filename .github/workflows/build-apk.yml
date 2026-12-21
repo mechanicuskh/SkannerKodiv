@@ -23,7 +23,7 @@ jobs:
       - name: Extract project archive
         run: |
           mkdir project
-          unzip SkannerKodiv_UI_Dimensions_Fix.zip -d project
+          unzip SkannerKodiv_Reference_Match.zip -d project
 
       - name: Configure Java and Kotlin targets
         run: |

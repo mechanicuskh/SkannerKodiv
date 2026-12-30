@@ -2,6 +2,12 @@
 // Копіювання, модифікація, розповсюдження, публікація та комерційне використання
 // без попереднього письмового дозволу автора заборонені.
 package ua.scan.codes
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 import android.Manifest
 import android.content.ClipData
@@ -1024,11 +1030,175 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    private fun checkForUpdates() {
+        Toast.makeText(this, "Перевіряємо оновлення...", Toast.LENGTH_SHORT).show()
+
+        Thread {
+            try {
+                val url = URL(
+                    "https://api.github.com/repos/mechanicuskh/SkannerKodiv/releases/latest"
+                )
+                val connection = url.openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+                connection.setRequestProperty("Accept", "application/vnd.github+json")
+
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
+                connection.disconnect()
+
+                val release = JSONObject(response)
+                val tag = release.optString("tag_name").removePrefix("v")
+                val notes = release.optString("body", "Опис змін відсутній.")
+                val assets = release.getJSONArray("assets")
+
+                var apkUrl = ""
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    if (asset.optString("name") == "app-release.apk") {
+                        apkUrl = asset.optString("browser_download_url")
+                        break
+                    }
+                }
+
+                val current = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                val newer = tag.split(".").mapNotNull { it.toIntOrNull() }
+                val installed = current.split(".").mapNotNull { it.toIntOrNull() }
+
+                runOnUiThread {
+                    when {
+                        newer.isEmpty() -> Toast.makeText(
+                            this, "Не вдалося визначити версію релізу.", Toast.LENGTH_LONG
+                        ).show()
+
+                        compareVersions(newer, installed) <= 0 -> AlertDialog.Builder(this)
+                            .setTitle("Оновлення")
+                            .setMessage("У вас актуальна версія $current.")
+                            .setPositiveButton("OK", null)
+                            .show()
+
+                        apkUrl.isBlank() -> AlertDialog.Builder(this)
+                            .setTitle("Оновлення $tag")
+                            .setMessage("Знайдено нову версію, але APK не прикріплено до релізу.")
+                            .setPositiveButton("OK", null)
+                            .show()
+
+                        else -> AlertDialog.Builder(this)
+                            .setTitle("Доступне оновлення $tag")
+                            .setMessage("$notes\n\nВстановлена версія: $current")
+                            .setNegativeButton("Пізніше", null)
+                            .setPositiveButton("Завантажити") { _, _ ->
+                                downloadUpdate(apkUrl)
+                            }
+                            .show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Не вдалося перевірити оновлення. Перевірте інтернет.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun compareVersions(a: List<Int>, b: List<Int>): Int {
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
+    }
+
+    private fun downloadUpdate(apkUrl: String) {
+        Thread {
+            try {
+                val connection = URL(apkUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.connect()
+
+                if (connection.responseCode != 200) {
+                    throw Exception("HTTP ${connection.responseCode}")
+                }
+
+                val dir = File(filesDir, "updates")
+                dir.mkdirs()
+                val apkFile = File(dir, "app-release.apk")
+
+                connection.inputStream.use { input ->
+                    apkFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                connection.disconnect()
+
+                runOnUiThread {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        Toast.makeText(
+                            this,
+                            "Дозволь встановлення застосунків і перевір оновлення ще раз",
+                            Toast.LENGTH_LONG
+                        ).show()
+
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+                        )
+                        intent.data = Uri.parse("package:$packageName")
+                        startActivity(intent)
+                    } else {
+                        installDownloadedApk(apkFile)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Помилка завантаження: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    uri,
+                    "application/vnd.android.package-archive"
+                )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Не вдалося відкрити APK: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
     private fun showAbout() {
         AlertDialog.Builder(this)
             .setTitle("Про застосунок")
             .setMessage("Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.")
             .setNeutralButton("Авторські права") { _, _ -> showCopyright() }
+            .setNegativeButton("Перевірити оновлення") { _, _ -> checkForUpdates() }
             .setPositiveButton("Закрити", null)
             .show()
     }

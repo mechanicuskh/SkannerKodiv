@@ -1,61 +1,53 @@
-name: Build Android APK
-
-'on':
+name: Build Android APK and AAB
+on:
   workflow_dispatch:
   push:
-
+    branches: [ "main" ]
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Java
+      - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Extract project archive
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Prepare release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          mkdir project
-          unzip SkannerKodiv_Final_1.3_Dark_FixedBuild.zip -d project
-
-      - name: Configure Java and Kotlin targets
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("project/app/build.gradle.kts")
-          s = p.read_text()
-
-          if "sourceCompatibility = JavaVersion.VERSION_17" not in s:
-              marker = "    defaultConfig {"
-              replacement = '''    compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-              defaultConfig {'''
-              if marker not in s:
-                  raise SystemExit("Не знайдено блок defaultConfig")
-              s = s.replace(marker, replacement, 1)
-              p.write_text(s)
-          PY
-
-      - name: Build APK
-        working-directory: project
-        run: gradle assembleDebug
-
-      - name: Upload APK
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          KEYSTORE_PATH="$RUNNER_TEMP/skannerkodiv-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+      - name: Build debug APK, signed release APK and Play bundle
+        run: gradle assembleDebug assembleRelease bundleRelease
+      - name: Verify release APK signature
+        run: apksigner verify --verbose app/build/outputs/apk/release/app-release.apk
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SkannerKodiv-APK
-          path: project/app/build/outputs/apk/debug/app-debug.apk
+          name: SkannerKodiv-APK-AAB
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
+          retention-days: 30

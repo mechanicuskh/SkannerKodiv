@@ -1,0 +1,16 @@
+SkannerKodiv release build configuration
+
+This project is configured to build:
+- Debug APK for testing
+- Release APK signed with the private keystore provided through GitHub Actions secrets
+- Release AAB for Google Play upload
+
+Required GitHub Actions repository secrets:
+ANDROID_KEYSTORE_BASE64
+ANDROID_KEYSTORE_PASSWORD
+ANDROID_KEY_ALIAS
+ANDROID_KEY_PASSWORD
+
+The first CI build must succeed and the resulting signatures must be checked before treating this package as release-verified. Keep the .jks file and passwords in a secure offline backup. Never commit the keystore or passwords to the repository.
+
+Current app version remains 1.3 (versionCode 4). Increase versionCode for each update.

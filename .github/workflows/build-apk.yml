@@ -23,7 +23,7 @@ jobs:
       - name: Extract project archive
         run: |
           mkdir project
-          unzip SkannerKodiv_Final_v1.6_OneUI_Design.zip -d project
+          unzip SkannerKodiv_Final_1.3_Dark.zip -d project
 
       - name: Configure Java and Kotlin targets
         run: |

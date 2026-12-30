@@ -23,7 +23,7 @@ jobs:
       - name: Extract project archive
         run: |
           mkdir project
-          unzip SkannerKodiv_Final_1.3_Dark.zip -d project
+          unzip SkannerKodiv_Final_1.3_Dark_FixedBuild.zip -d project
 
       - name: Configure Java and Kotlin targets
         run: |

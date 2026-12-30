@@ -1115,41 +1115,107 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadUpdate(apkUrl: String) {
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progress.max = 100
+        progress.progress = 0
+
+        val info = TextView(this).apply {
+            text = "Підготовка до завантаження..."
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(8))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+            addView(progress, LinearLayout.LayoutParams(-1, dp(8)))
+            addView(info, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Завантаження оновлення")
+            .setView(container)
+            .setNegativeButton("Скасувати", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        dialog.setOnDismissListener { cancelled.set(true) }
+
         Thread {
+            var connection: HttpURLConnection? = null
+            val apkFile = File(File(filesDir, "updates").apply { mkdirs() }, "app-release.apk")
+            val tempFile = File(apkFile.parentFile, "app-release.apk.part")
+
             try {
-                val connection = URL(apkUrl).openConnection() as HttpURLConnection
+                connection = URL(apkUrl).openConnection() as HttpURLConnection
                 connection.connectTimeout = 15000
                 connection.readTimeout = 30000
+                connection.setRequestProperty("User-Agent", "SkannerKodiv-Android")
                 connection.connect()
 
-                if (connection.responseCode != 200) {
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                     throw Exception("HTTP ${connection.responseCode}")
                 }
 
-                val dir = File(filesDir, "updates")
-                dir.mkdirs()
-                val apkFile = File(dir, "app-release.apk")
-
+                val total = connection.contentLengthLong
+                var downloaded = 0L
                 connection.inputStream.use { input ->
-                    apkFile.outputStream().use { output ->
-                        input.copyTo(output)
+                    tempFile.outputStream().use { output ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            if (cancelled.get()) throw InterruptedException("Завантаження скасовано")
+                            val count = input.read(buffer)
+                            if (count == -1) break
+                            output.write(buffer, 0, count)
+                            downloaded += count
+
+                            val percent = if (total > 0) {
+                                (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                            } else -1
+
+                            runOnUiThread {
+                                if (dialog.isShowing) {
+                                    progress.isIndeterminate = total <= 0
+                                    if (percent >= 0) progress.progress = percent
+                                    val got = String.format(java.util.Locale.US, "%.2f", downloaded / 1048576.0)
+                                    val size = if (total > 0) {
+                                        String.format(java.util.Locale.US, "%.2f", total / 1048576.0)
+                                    } else "невідомо"
+                                    info.text = if (percent >= 0) {
+                                        "$percent%\nЗавантажено $got МБ із $size МБ"
+                                    } else {
+                                        "Завантажено $got МБ"
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                connection.disconnect()
+
+                if (cancelled.get()) throw InterruptedException("Завантаження скасовано")
+                if (!tempFile.renameTo(apkFile)) {
+                    tempFile.copyTo(apkFile, overwrite = true)
+                    tempFile.delete()
+                }
 
                 runOnUiThread {
+                    if (dialog.isShowing) dialog.dismiss()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         !packageManager.canRequestPackageInstalls()
                     ) {
                         Toast.makeText(
                             this,
-                            "Дозволь встановлення застосунків і перевір оновлення ще раз",
+                            "Дозволь встановлення з цього джерела та перевір оновлення ще раз",
                             Toast.LENGTH_LONG
                         ).show()
-
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
-                        )
+                        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
                         intent.data = Uri.parse("package:$packageName")
                         startActivity(intent)
                     } else {
@@ -1157,13 +1223,19 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
+                tempFile.delete()
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "Помилка завантаження: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (dialog.isShowing) dialog.dismiss()
+                    if (e !is InterruptedException) {
+                        Toast.makeText(
+                            this,
+                            "Помилка завантаження: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
+            } finally {
+                connection?.disconnect()
             }
         }.start()
     }

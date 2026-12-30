@@ -1196,7 +1196,7 @@ class MainActivity : AppCompatActivity() {
     private fun showAbout() {
         AlertDialog.Builder(this)
             .setTitle("Про застосунок")
-            .setMessage("Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.")
+            .setMessage("Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.\nВерсія: ${packageManager.getPackageInfo(packageName, 0).versionName}")
             .setNeutralButton("Авторські права") { _, _ -> showCopyright() }
             .setNegativeButton("Перевірити оновлення") { _, _ -> checkForUpdates() }
             .setPositiveButton("Закрити", null)

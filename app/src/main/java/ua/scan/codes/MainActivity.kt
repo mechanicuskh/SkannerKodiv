@@ -2,6 +2,11 @@
 // Копіювання, модифікація, розповсюдження, публікація та комерційне використання
 // без попереднього письмового дозволу автора заборонені.
 package ua.scan.codes
+import android.database.Cursor
+import android.os.Environment
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
+import android.app.DownloadManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -79,6 +84,20 @@ private class ScanLineView(context: Context) : View(context) {
 
 class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("scanner_store", MODE_PRIVATE) }
+
+    private val downloadManager by lazy {
+        getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+    }
+    private var updateReceiverRegistered = false
+    private val updateDownloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id == prefs.getLong("update_download_id", -1L)) {
+                runOnUiThread { handleUpdateDownloadComplete(id) }
+            }
+        }
+    }
     private val codes = mutableListOf<String>()
     private val photos = mutableListOf<String>()
     private var photoMode = false
@@ -140,6 +159,9 @@ class MainActivity : AppCompatActivity() {
             pendingScanStart = false
             showStatus("Потрібен дозвіл на камеру. Його можна надати в налаштуваннях Android", true)
         }
+        window.decorView.postDelayed({
+            startAutomaticUpdateCheckOnce()
+        }, 1000L)
     }
 
     private val photoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -158,11 +180,26 @@ class MainActivity : AppCompatActivity() {
         refreshList()
         // Android вимагає явної згоди користувача: показуємо системний запит
         // одразу під час першого запуску, а не чекаємо натискання кнопки камери.
+        var cameraPermissionRequested = false
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED &&
             !prefs.getBoolean("camera_permission_prompted", false)) {
             prefs.edit().putBoolean("camera_permission_prompted", true).apply()
+            cameraPermissionRequested = true
             permission.launch(Manifest.permission.CAMERA)
         }
+        if (!cameraPermissionRequested) {
+            window.decorView.postDelayed({
+                startAutomaticUpdateCheckOnce()
+            }, 1500L)
+        }
+    }
+
+    private var automaticUpdateCheckStarted = false
+
+    private fun startAutomaticUpdateCheckOnce() {
+        if (automaticUpdateCheckStarted || isFinishing || isDestroyed) return
+        automaticUpdateCheckStarted = true
+        checkForUpdates(showUpToDate = false, automatic = true)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
@@ -1156,11 +1193,30 @@ class MainActivity : AppCompatActivity() {
         cameraProvider?.unbindAll()
         camera = null
         imageCapture = null
+        if (updateReceiverRegistered) {
+            unregisterReceiver(updateDownloadReceiver)
+            updateReceiverRegistered = false
+        }
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        if (!updateReceiverRegistered) {
+            val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                updateDownloadReceiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            )
+            updateReceiverRegistered = true
+        }
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                checkExistingUpdateDownload()
+            }
+        }
         if (restartCameraOnResume && photoMode &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             restartCameraOnResume = false
@@ -1173,8 +1229,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-        private fun checkForUpdates() {
-        Toast.makeText(this, "Перевіряємо оновлення...", Toast.LENGTH_SHORT).show()
+        private fun checkForUpdates(
+        showUpToDate: Boolean = true,
+        automatic: Boolean = false
+    ) {
+        if (!automatic) {
+            Toast.makeText(this, "Перевіряємо оновлення...", Toast.LENGTH_SHORT).show()
+        }
 
         Thread {
             try {
@@ -1186,12 +1247,15 @@ class MainActivity : AppCompatActivity() {
                 connection.readTimeout = 15000
                 connection.setRequestProperty("Accept", "application/vnd.github+json")
 
-                val response = connection.inputStream.bufferedReader().use { it.readText() }
-                connection.disconnect()
+                val response = try {
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    connection.disconnect()
+                }
 
                 val release = JSONObject(response)
                 val tag = release.optString("tag_name").removePrefix("v")
-                val notes = release.optString("body", "Опис змін відсутній.")
+                val notes = release.optString("body").ifBlank { "Опис змін відсутній." }
                 val assets = release.getJSONArray("assets")
 
                 var apkUrl = ""
@@ -1208,40 +1272,59 @@ class MainActivity : AppCompatActivity() {
                 val installed = current.split(".").mapNotNull { it.toIntOrNull() }
 
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+
                     when {
-                        newer.isEmpty() -> Toast.makeText(
-                            this, "Не вдалося визначити версію релізу.", Toast.LENGTH_LONG
-                        ).show()
-
-                        compareVersions(newer, installed) <= 0 -> AlertDialog.Builder(this)
-                            .setTitle("Оновлення")
-                            .setMessage("У вас актуальна версія $current.")
-                            .setPositiveButton("OK", null)
-                            .show()
-
-                        apkUrl.isBlank() -> AlertDialog.Builder(this)
-                            .setTitle("Оновлення $tag")
-                            .setMessage("Знайдено нову версію, але APK не прикріплено до релізу.")
-                            .setPositiveButton("OK", null)
-                            .show()
-
-                        else -> AlertDialog.Builder(this)
-                            .setTitle("Доступне оновлення $tag")
-                            .setMessage("$notes\n\nВстановлена версія: $current")
-                            .setNegativeButton("Пізніше", null)
-                            .setPositiveButton("Завантажити") { _, _ ->
-                                downloadUpdate(apkUrl)
+                        newer.isEmpty() -> {
+                            if (!automatic) {
+                                Toast.makeText(
+                                    this, "Не вдалося визначити версію релізу.",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
-                            .show()
+                        }
+
+                        compareVersions(newer, installed) <= 0 -> {
+                            if (showUpToDate) {
+                                AlertDialog.Builder(this)
+                                    .setTitle("Оновлення")
+                                    .setMessage("У вас актуальна версія $current.")
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
+                        }
+
+                        apkUrl.isBlank() -> {
+                            if (!automatic) {
+                                AlertDialog.Builder(this)
+                                    .setTitle("Оновлення $tag")
+                                    .setMessage("Знайдено нову версію, але APK не прикріплено до релізу.")
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
+                        }
+
+                        else -> {
+                            AlertDialog.Builder(this)
+                                .setTitle("Доступне оновлення $tag")
+                                .setMessage("$notes\n\nВстановлена версія: $current")
+                                .setNegativeButton("Пропустити", null)
+                                .setPositiveButton("Оновити") { _, _ ->
+                                    downloadUpdate(apkUrl, tag)
+                                }
+                                .show()
+                        }
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "Не вдалося перевірити оновлення. Перевірте інтернет.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!automatic && !isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            "Не вдалося перевірити оновлення. Перевірте інтернет.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }.start()
@@ -1256,130 +1339,312 @@ class MainActivity : AppCompatActivity() {
         return 0
     }
 
-    private fun downloadUpdate(apkUrl: String) {
-        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        progress.max = 100
-        progress.progress = 0
+    private fun downloadUpdate(apkUrl: String, version: String) {
+        val savedId = prefs.getLong("update_download_id", -1L)
 
-        val info = TextView(this).apply {
-            text = "Підготовка до завантаження..."
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(8))
+        if (savedId != -1L) {
+            val query = DownloadManager.Query().setFilterById(savedId)
+            val cursor = downloadManager.query(query)
+            var status = -1
+            if (cursor != null) {
+                cursor.use {
+                    if (it.moveToFirst()) {
+                        status = it.getInt(
+                            it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                        )
+                    }
+                }
+            }
+
+            if (status == DownloadManager.STATUS_PENDING ||
+                status == DownloadManager.STATUS_RUNNING ||
+                status == DownloadManager.STATUS_PAUSED
+            ) {
+                Toast.makeText(
+                    this,
+                    "Оновлення вже завантажується у фоні.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+
+            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                handleUpdateDownloadComplete(savedId)
+                return
+            }
+
+            prefs.edit().putLong("update_download_id", -1L).apply()
         }
 
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(8), dp(24), dp(8))
-            addView(progress, LinearLayout.LayoutParams(-1, dp(8)))
-            addView(info, LinearLayout.LayoutParams(-1, -2))
+        val filename = "SkannerKodiv-${version.replace(Regex("[^A-Za-z0-9._-]"), "_")}.apk"
+        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+
+        if (directory == null) {
+            Toast.makeText(this, "Не вдалося отримати папку для оновлення.", Toast.LENGTH_LONG).show()
+            return
         }
+
+        val readyFile = File(directory, filename)
+        if (readyFile.exists() && validateUpdateApk(readyFile, version)) {
+            prefs.edit()
+                .putString("update_ready_filename", filename)
+                .putString("update_ready_version", version)
+                .apply()
+            promptToInstallUpdate(readyFile, version)
+            return
+        }
+
+        cleanupOldUpdateFiles(setOf(filename))
+
+        try {
+            val request = DownloadManager.Request(Uri.parse(apkUrl))
+                .setTitle("Оновлення Сканера QR та штрихкодів")
+                .setDescription("Завантаження версії $version")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                )
+                .setDestinationInExternalFilesDir(
+                    this,
+                    Environment.DIRECTORY_DOWNLOADS,
+                    filename
+                )
+
+            val id = downloadManager.enqueue(request)
+            prefs.edit()
+                .putLong("update_download_id", id)
+                .putString("update_download_version", version)
+                .putString("update_download_url", apkUrl)
+                .putString("update_download_filename", filename)
+                .remove("update_ready_filename")
+                .remove("update_ready_version")
+                .apply()
+
+            Toast.makeText(
+                this,
+                "Завантаження версії $version розпочато. Воно продовжиться у фоні.",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Не вдалося почати завантаження: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun checkExistingUpdateDownload() {
+        val id = prefs.getLong("update_download_id", -1L)
+        if (id != -1L) {
+            val query = DownloadManager.Query().setFilterById(id)
+            val cursor = downloadManager.query(query)
+            var status = -1
+
+            if (cursor != null) {
+                cursor.use {
+                    if (it.moveToFirst()) {
+                        status = it.getInt(
+                            it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                        )
+                    }
+                }
+            }
+
+            when (status) {
+                DownloadManager.STATUS_PENDING,
+                DownloadManager.STATUS_RUNNING,
+                DownloadManager.STATUS_PAUSED -> return
+
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    handleUpdateDownloadComplete(id)
+                    return
+                }
+
+                DownloadManager.STATUS_FAILED -> {
+                    Toast.makeText(
+                        this,
+                        "Завантаження оновлення не вдалося. Спробуйте ще раз.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+
+            prefs.edit().putLong("update_download_id", -1L).apply()
+        }
+
+        val filename = prefs.getString("update_ready_filename", null) ?: return
+        val version = prefs.getString("update_ready_version", null) ?: return
+        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+
+        if (directory == null) {
+            Toast.makeText(
+                this,
+                "Не вдалося отримати папку завантажень оновлення.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val file = File(directory, filename)
+        if (file.exists() && validateUpdateApk(file, version)) {
+            promptToInstallUpdate(file, version)
+        } else {
+            prefs.edit()
+                .remove("update_ready_filename")
+                .remove("update_ready_version")
+                .apply()
+        }
+    }
+
+    private fun handleUpdateDownloadComplete(id: Long) {
+        if (id != prefs.getLong("update_download_id", -1L)) return
+
+        val query = DownloadManager.Query().setFilterById(id)
+        val cursor = downloadManager.query(query)
+        var status = -1
+
+        if (cursor != null) {
+            cursor.use {
+                if (it.moveToFirst()) {
+                    status = it.getInt(
+                        it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                    )
+                }
+            }
+        }
+
+        if (status == DownloadManager.STATUS_FAILED) {
+            prefs.edit().putLong("update_download_id", -1L).apply()
+            Toast.makeText(this, "Не вдалося завантажити оновлення.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (status != DownloadManager.STATUS_SUCCESSFUL) return
+
+        val filename = prefs.getString("update_download_filename", null)
+        val version = prefs.getString("update_download_version", null)
+        if (filename.isNullOrBlank() || version.isNullOrBlank()) {
+            prefs.edit().putLong("update_download_id", -1L).apply()
+            return
+        }
+
+        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        if (directory == null) {
+            prefs.edit()
+                .putLong("update_download_id", -1L)
+                .remove("update_download_filename")
+                .remove("update_download_version")
+                .remove("update_download_url")
+                .apply()
+            Toast.makeText(
+                this,
+                "Не вдалося отримати папку завантажень оновлення.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val file = File(directory, filename)
+        if (!file.exists() || !validateUpdateApk(file, version)) {
+            file.delete()
+            prefs.edit()
+                .putLong("update_download_id", -1L)
+                .remove("update_download_filename")
+                .remove("update_download_version")
+                .remove("update_download_url")
+                .apply()
+
+            Toast.makeText(
+                this,
+                "Завантажений файл не пройшов перевірку версії. Спробуйте ще раз.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        prefs.edit()
+            .putLong("update_download_id", -1L)
+            .putString("update_ready_filename", filename)
+            .putString("update_ready_version", version)
+            .apply()
+
+        promptToInstallUpdate(file, version)
+    }
+
+    private fun validateUpdateApk(file: File, expectedVersion: String): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        return try {
+            val info = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                ?: return false
+            info.packageName == packageName &&
+                info.versionName?.removePrefix("v") == expectedVersion.removePrefix("v")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private var updatePromptShowing = false
+    private var lastPromptedReadyVersion: String? = null
+
+    private fun promptToInstallUpdate(file: File, version: String) {
+        if (isFinishing || isDestroyed || updatePromptShowing) return
+        if (lastPromptedReadyVersion == version) return
+
+        lastPromptedReadyVersion = version
+        updatePromptShowing = true
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Завантаження оновлення")
-            .setView(container)
-            .setNegativeButton("Скасувати", null)
+            .setTitle("Оновлення завантажено")
+            .setMessage("Версія $version готова до встановлення.")
+            .setNegativeButton("Пізніше", null)
+            .setPositiveButton("Встановити") { _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !packageManager.canRequestPackageInstalls()
+                ) {
+                    Toast.makeText(
+                        this,
+                        "Надайте дозвіл на встановлення застосунків із цього джерела, потім натисніть «Встановити» ще раз.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    intent.data = Uri.parse("package:$packageName")
+                    startActivity(intent)
+                } else {
+                    installDownloadedApk(file)
+                }
+            }
             .create()
 
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                dialog.dismiss()
-            }
+        dialog.setOnDismissListener {
+            updatePromptShowing = false
+            lastPromptedReadyVersion = null
         }
         dialog.show()
+    }
 
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-        dialog.setOnDismissListener { cancelled.set(true) }
-
-        Thread {
-            var connection: HttpURLConnection? = null
-            val apkFile = File(File(filesDir, "updates").apply { mkdirs() }, "app-release.apk")
-            val tempFile = File(apkFile.parentFile, "app-release.apk.part")
-
-            try {
-                connection = URL(apkUrl).openConnection() as HttpURLConnection
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                connection.setRequestProperty("User-Agent", "SkannerKodiv-Android")
-                connection.connect()
-
-                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                    throw Exception("HTTP ${connection.responseCode}")
-                }
-
-                val total = connection.contentLengthLong
-                var downloaded = 0L
-                connection.inputStream.use { input ->
-                    tempFile.outputStream().use { output ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            if (cancelled.get()) throw InterruptedException("Завантаження скасовано")
-                            val count = input.read(buffer)
-                            if (count == -1) break
-                            output.write(buffer, 0, count)
-                            downloaded += count
-
-                            val percent = if (total > 0) {
-                                (downloaded * 100 / total).toInt().coerceIn(0, 100)
-                            } else -1
-
-                            runOnUiThread {
-                                if (dialog.isShowing) {
-                                    progress.isIndeterminate = total <= 0
-                                    if (percent >= 0) progress.progress = percent
-                                    val got = String.format(java.util.Locale.US, "%.2f", downloaded / 1048576.0)
-                                    val size = if (total > 0) {
-                                        String.format(java.util.Locale.US, "%.2f", total / 1048576.0)
-                                    } else "невідомо"
-                                    info.text = if (percent >= 0) {
-                                        "$percent%\nЗавантажено $got МБ із $size МБ"
-                                    } else {
-                                        "Завантажено $got МБ"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (cancelled.get()) throw InterruptedException("Завантаження скасовано")
-                if (!tempFile.renameTo(apkFile)) {
-                    tempFile.copyTo(apkFile, overwrite = true)
-                    tempFile.delete()
-                }
-
-                runOnUiThread {
-                    if (dialog.isShowing) dialog.dismiss()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                        !packageManager.canRequestPackageInstalls()
-                    ) {
-                        Toast.makeText(
-                            this,
-                            "Дозволь встановлення з цього джерела та перевір оновлення ще раз",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                        intent.data = Uri.parse("package:$packageName")
-                        startActivity(intent)
-                    } else {
-                        installDownloadedApk(apkFile)
-                    }
-                }
-            } catch (e: Exception) {
-                tempFile.delete()
-                runOnUiThread {
-                    if (dialog.isShowing) dialog.dismiss()
-                    if (e !is InterruptedException) {
-                        Toast.makeText(
-                            this,
-                            "Помилка завантаження: ${e.message}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            } finally {
-                connection?.disconnect()
+    private fun cleanupOldUpdateFiles(keepNames: Set<String> = emptySet()) {
+        val downloadDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        downloadDir?.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                file.name.startsWith("SkannerKodiv-") &&
+                file.name.endsWith(".apk") &&
+                file.name !in keepNames
+            ) {
+                file.delete()
             }
-        }.start()
+        }
+
+        val legacyDir = File(filesDir, "updates")
+        legacyDir.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                (file.name == "app-release.apk" ||
+                    (file.name == "app-release.apk.part" &&
+                        System.currentTimeMillis() - file.lastModified() > 24L * 60 * 60 * 1000))
+            ) {
+                file.delete()
+            }
+        }
     }
 
     private fun installDownloadedApk(apkFile: File) {

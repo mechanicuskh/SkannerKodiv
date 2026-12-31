@@ -723,7 +723,29 @@ class MainActivity : AppCompatActivity() {
                 cameraHint.visibility = if (photoMode) View.VISIBLE else View.GONE
                 torchButton.visibility = if (photoMode) View.GONE else View.VISIBLE
                 scanButton.text = "Зупинити камеру"
-            } catch (_: Exception) { showStatus("Не вдалося запустити камеру", true) }
+
+                // Відновлюємо ліхтарик після фактичного запуску камери.
+                if (restoreTorchOnResume && scanning && !photoMode) {
+                    val activeCamera = camera
+                    if (activeCamera != null) {
+                        activeCamera.cameraControl.enableTorch(true)
+                        torchOn = true
+                    } else {
+                        torchOn = false
+                    }
+                    if (::torchButton.isInitialized) {
+                        torchButton.text =
+                            if (torchOn) "Вимкнути ліхтарик" else "Увімкнути ліхтарик"
+                    }
+                    restoreTorchOnResume = false
+                }
+            } catch (_: Exception) {
+                torchOn = false
+                if (::torchButton.isInitialized) {
+                    torchButton.text = "Увімкнути ліхтарик"
+                }
+                showStatus("Не вдалося запустити камеру", true)
+            }
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -1015,19 +1037,7 @@ class MainActivity : AppCompatActivity() {
             startCamera()
         }
         if (::scanLineView.isInitialized) scanLineView.visibility = if (!photoMode && scanning && camera != null) View.VISIBLE else View.GONE
-        if (restoreTorchOnResume && scanning && camera != null) {
-            previewView.post {
-                val activeCamera = camera
-                if (activeCamera != null) {
-                    activeCamera.cameraControl.enableTorch(true)
-                    torchOn = true
-                } else {
-                    torchOn = false
-                }
-                torchButton.text = if (torchOn) "Вимкнути ліхтарик" else "Увімкнути ліхтарик"
-                restoreTorchOnResume = torchOn
-            }
-        }
+        // Ліхтарик відновлюється в startCamera() після прив’язування камери.
     }
 
 

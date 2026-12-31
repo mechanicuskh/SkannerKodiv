@@ -4,6 +4,8 @@
 package ua.scan.codes
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.provider.Settings
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -119,6 +121,9 @@ class MainActivity : AppCompatActivity() {
     private data class StabilityState(var lastFrame: Int, var count: Int, var confirmed: Boolean = false)
     private val stability = mutableMapOf<String, StabilityState>()
     private var analysisFrame = 0
+    private var diagnosticStartMs = 0L
+    private val diagnosticFirstFormats = mutableSetOf<Int>()
+    private val diagnosticTag = "ScanDiagnostics"
     private val lastProcessedAt = mutableMapOf<String, Long>()
     private val tone by lazy { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) }
 
@@ -694,6 +699,11 @@ class MainActivity : AppCompatActivity() {
         if (!photoMode && scanning) return
 
         val requestedPhotoMode = photoMode
+        if (!requestedPhotoMode) {
+            diagnosticStartMs = SystemClock.elapsedRealtime()
+            diagnosticFirstFormats.clear()
+            Log.i(diagnosticTag, "SCAN_START")
+        }
         cameraStartPending = true
         val requestId = ++cameraRequestId
         newCodesThisSession = 0
@@ -739,8 +749,13 @@ class MainActivity : AppCompatActivity() {
                 val media = proxy.image
                 if (media == null || !scanning || photoMode) { proxy.close(); return@setAnalyzer }
                 val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
+                val frameStartedAt = SystemClock.elapsedRealtime()
                 scanner.process(image).addOnSuccessListener { results ->
+                    val frameDurationMs = SystemClock.elapsedRealtime() - frameStartedAt
                     analysisFrame++
+                    if (results.isNotEmpty()) {
+                        Log.d(diagnosticTag, "FRAME frame=$analysisFrame durationMs=$frameDurationMs results=${results.size}")
+                    }
                     val frame = analysisFrame
                     val seenThisFrame = mutableSetOf<String>()
                     val confirmedNow = mutableListOf<String>()
@@ -751,6 +766,11 @@ class MainActivity : AppCompatActivity() {
                         if (raw.isEmpty()) return@forEach
                         // Не приймаємо зчитані з помилкою EAN-13/EAN-8/UPC-A.
                         if (!isChecksumValidForFormat(raw, barcode.format)) return@forEach
+                        if (diagnosticFirstFormats.add(barcode.format)) {
+                            val elapsed = SystemClock.elapsedRealtime() - diagnosticStartMs
+                            val formatName = if (barcode.format == Barcode.FORMAT_QR_CODE) "QR" else "LINEAR_OR_OTHER"
+                            Log.i(diagnosticTag, "FIRST_VALID format=$formatName elapsedMs=$elapsed")
+                        }
                         val stabilityKey = "${barcode.format}:$raw"
                         seenThisFrame.add(stabilityKey)
                         val state = stability[stabilityKey]
@@ -761,6 +781,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         stability[stabilityKey] = next
                         if (next.count >= 3 && !next.confirmed) {
+                            val elapsed = SystemClock.elapsedRealtime() - diagnosticStartMs
+                            val formatName = if (barcode.format == Barcode.FORMAT_QR_CODE) "QR" else "LINEAR_OR_OTHER"
+                            Log.i(diagnosticTag, "CONFIRMED format=$formatName elapsedMs=$elapsed stableFrames=${next.count}")
                             next.confirmed = true
                             if (barcode.format == Barcode.FORMAT_QR_CODE) {
                                 confirmedNow.addAll(splitQrPayload(raw))

@@ -102,6 +102,10 @@ class MainActivity : AppCompatActivity() {
     private var selectedMeans = "Додайте засіб"
     private var selectedWarehouse = "Додайте склад"
     private var camera: Camera? = null
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var pendingScanStart = false
+    private var cameraStartPending = false
+    private var cameraRequestId = 0
     private var scanning = false
     private var torchOn = false
     private var restoreTorchOnResume = false
@@ -119,10 +123,14 @@ class MainActivity : AppCompatActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             showStatus("Дозвіл на камеру надано", false)
-            // У режимі фотографування камера запускається автоматично.
-            // У режимі сканування запуск камери залишається ручним.
-            if (photoMode) startCamera()
+            if (photoMode) {
+                startCamera()
+            } else if (pendingScanStart) {
+                pendingScanStart = false
+                startCamera()
+            }
         } else {
+            pendingScanStart = false
             showStatus("Потрібен дозвіл на камеру. Його можна надати в налаштуваннях Android", true)
         }
     }
@@ -607,25 +615,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleScan() {
         if (!scanning) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
-            else permission.launch(Manifest.permission.CAMERA)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startCamera()
+            } else {
+                pendingScanStart = true
+                permission.launch(Manifest.permission.CAMERA)
+            }
         } else {
             scanning = false
+            pendingScanStart = false
+            restartCameraOnResume = false
             restoreTorchOnResume = false
+
             if (newCodesThisSession > 0) showStatus("Додано $newCodesThisSession ${codeWord(newCodesThisSession)}", false)
             else showStatus("Нових кодів не додано", true)
             newCodesThisSession = 0
-            scanButton.text = "Увімкнути камеру"
-            scanLineView.visibility = View.GONE
-            cameraHint.visibility = View.VISIBLE
-            torchButton.visibility = View.GONE
+
+            cameraRequestId++
+            cameraStartPending = false
             camera?.cameraControl?.enableTorch(false)
+            cameraProvider?.unbindAll()
+            camera = null
+            imageCapture = null
             torchOn = false
+
+            scanButton.text = "Почати сканування"
+            scanLineView.visibility = View.GONE
+            cameraHint.visibility = View.GONE
+            torchButton.visibility = View.GONE
             torchButton.text = "Увімкнути ліхтарик"
+            previewView.visibility = View.INVISIBLE
         }
     }
 
-    private fun scanPhoto(uri: android.net.Uri) {
+        private fun scanPhoto(uri: android.net.Uri) {
         val addedBefore = codes.size
         val options = BarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
@@ -665,10 +688,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCamera() {
+        if (cameraStartPending) return
+        if (!photoMode && scanning) return
+
+        val requestedPhotoMode = photoMode
+        cameraStartPending = true
+        val requestId = ++cameraRequestId
         newCodesThisSession = 0
+
+        if (!requestedPhotoMode) {
+            scanning = true
+            scanButton.text = "Припинити сканування"
+        }
+
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
+            if (requestId != cameraRequestId || photoMode != requestedPhotoMode ||
+                (!requestedPhotoMode && !scanning) || isFinishing || isDestroyed ||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                return@addListener
+            }
+            cameraStartPending = false
             val provider = providerFuture.get()
+            cameraProvider = provider
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val options = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).build()
             val scanner = BarcodeScanning.getClient(options)
@@ -718,11 +760,13 @@ class MainActivity : AppCompatActivity() {
             try {
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis, imageCapture)
-                scanning = true
+                scanning = !photoMode
+                previewView.visibility = View.VISIBLE
                 scanLineView.visibility = if (!photoMode && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) View.VISIBLE else View.GONE
+                cameraHint.text = "Режим фотографування тари"
                 cameraHint.visibility = if (photoMode) View.VISIBLE else View.GONE
                 torchButton.visibility = if (photoMode) View.GONE else View.VISIBLE
-                scanButton.text = "Зупинити камеру"
+                if (!photoMode) scanButton.text = "Припинити сканування"
 
                 // Відновлюємо ліхтарик після фактичного запуску камери.
                 if (restoreTorchOnResume && scanning && !photoMode) {
@@ -740,7 +784,17 @@ class MainActivity : AppCompatActivity() {
                     restoreTorchOnResume = false
                 }
             } catch (_: Exception) {
+                cameraStartPending = false
+                scanning = false
+                camera = null
+                imageCapture = null
+                cameraProvider?.unbindAll()
                 torchOn = false
+                restoreTorchOnResume = false
+                previewView.visibility = View.INVISIBLE
+                scanLineView.visibility = View.GONE
+                torchButton.visibility = View.GONE
+                if (::scanButton.isInitialized) scanButton.text = "Почати сканування"
                 if (::torchButton.isInitialized) {
                     torchButton.text = "Увімкнути ліхтарик"
                 }
@@ -934,20 +988,41 @@ class MainActivity : AppCompatActivity() {
 
     private fun changeMode(toPhotoMode: Boolean) {
         if (photoMode == toPhotoMode) return
+
+        cameraRequestId++
+        cameraStartPending = false
+        camera?.cameraControl?.enableTorch(false)
+        cameraProvider?.unbindAll()
+        camera = null
+        imageCapture = null
+        scanning = false
+        pendingScanStart = false
+        torchOn = false
+        restoreTorchOnResume = false
+        restartCameraOnResume = false
+        scanLineView.visibility = View.GONE
+        torchButton.visibility = View.GONE
+        torchButton.text = "Увімкнути ліхтарик"
+
         photoMode = toPhotoMode
         prefs.edit().putBoolean("photo_mode", photoMode).apply()
-        if (photoMode && !scanning && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
+
+        previewView.visibility = if (photoMode) View.VISIBLE else View.INVISIBLE
+        cameraHint.text = if (photoMode) "Режим фотографування тари" else "Натисни «Почати сканування»"
+        cameraHint.visibility = if (photoMode) View.VISIBLE else View.GONE
+        scanButton.text = "Почати сканування"
+
         renderModeToggle()
         captureButton.visibility = if (photoMode) View.VISIBLE else View.GONE
         scanButton.visibility = if (photoMode) View.GONE else View.VISIBLE
-        scanLineView.visibility = if (!photoMode && scanning && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) View.VISIBLE else View.GONE
-        cameraHint.text = if (photoMode) "Режим фотографування тари" else "Натисни «Увімкнути камеру»"
-        cameraHint.visibility = if (photoMode || !scanning) View.VISIBLE else View.GONE
-        torchButton.visibility = if (!photoMode && scanning) View.VISIBLE else View.GONE
+
+        if (photoMode && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startCamera()
+        }
         refreshList()
     }
 
-    private fun capturePhoto() {
+        private fun capturePhoto() {
         val capture = imageCapture ?: run { toast("Спочатку запустіть камеру"); return }
         val dir = File(filesDir, "photos").apply { mkdirs() }
         val safeMeans = transliterateForFilename(selectedMeans)
@@ -1014,17 +1089,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        cameraRequestId++
+        cameraStartPending = false
         if (::scanLineView.isInitialized) scanLineView.visibility = View.GONE
-        // Після переходу до WhatsApp Android може зупинити CameraX. Запам'ятовуємо,
-        // чи треба відновити камеру: у режимі фото — завжди, у режимі кодів —
-        // лише якщо камера була запущена користувачем.
-        restartCameraOnResume = photoMode || (scanning && camera != null)
+
+        restartCameraOnResume = photoMode
+
         if (torchOn) {
-            restoreTorchOnResume = true
             camera?.cameraControl?.enableTorch(false)
             torchOn = false
             if (::torchButton.isInitialized) torchButton.text = "Увімкнути ліхтарик"
         }
+
+        if (!photoMode) {
+            scanning = false
+            pendingScanStart = false
+            restoreTorchOnResume = false
+            if (::scanButton.isInitialized) scanButton.text = "Почати сканування"
+            if (::torchButton.isInitialized) torchButton.visibility = View.GONE
+            if (::cameraHint.isInitialized) cameraHint.visibility = View.GONE
+            if (::previewView.isInitialized) previewView.visibility = View.INVISIBLE
+        }
+
+        cameraProvider?.unbindAll()
         camera = null
         imageCapture = null
         super.onPause()
@@ -1032,16 +1119,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (restartCameraOnResume && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        if (restartCameraOnResume && photoMode &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             restartCameraOnResume = false
             startCamera()
+        } else {
+            restartCameraOnResume = false
         }
-        if (::scanLineView.isInitialized) scanLineView.visibility = if (!photoMode && scanning && camera != null) View.VISIBLE else View.GONE
-        // Ліхтарик відновлюється в startCamera() після прив’язування камери.
+        if (::scanLineView.isInitialized) {
+            scanLineView.visibility = if (!photoMode && scanning && camera != null) View.VISIBLE else View.GONE
+        }
     }
 
-
-    private fun checkForUpdates() {
+        private fun checkForUpdates() {
         Toast.makeText(this, "Перевіряємо оновлення...", Toast.LENGTH_SHORT).show()
 
         Thread {

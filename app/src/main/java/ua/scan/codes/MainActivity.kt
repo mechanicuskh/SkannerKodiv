@@ -29,6 +29,8 @@ import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import android.hardware.camera2.CaptureRequest
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -290,7 +292,7 @@ class MainActivity : AppCompatActivity() {
         }
         previewFrame.addView(scanLineView, FrameLayout.LayoutParams(-1, -1))
         cameraHint = TextView(this).apply {
-            text = "Натисни «Увімкнути камеру»"
+            text = "Натисни «Почати сканування»"
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(170, 178, 190))
@@ -307,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         })
         cameraCard.addView(previewFrame, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(10) })
         scanButton = Button(this).apply {
-            text = "Увімкнути камеру"
+            text = "Почати сканування"
             styleButton(this, green, Color.WHITE, 16, 15f)
             setOnClickListener { toggleScan() }
         }
@@ -711,11 +713,28 @@ class MainActivity : AppCompatActivity() {
             cameraStartPending = false
             val provider = providerFuture.get()
             cameraProvider = provider
-            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+            val previewBuilder = Preview.Builder()
+            Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            val preview = previewBuilder.build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val options = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS).build()
             val scanner = BarcodeScanning.getClient(options)
-            val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-            imageCapture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+            val analysisBuilder = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            Camera2Interop.Extender(analysisBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            val analysis = analysisBuilder.build()
+            val captureBuilder = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            Camera2Interop.Extender(captureBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            imageCapture = captureBuilder.build()
             analysis.setAnalyzer(executor) { proxy ->
                 val media = proxy.image
                 if (media == null || !scanning || photoMode) { proxy.close(); return@setAnalyzer }
@@ -763,8 +782,8 @@ class MainActivity : AppCompatActivity() {
                 scanning = !photoMode
                 previewView.visibility = View.VISIBLE
                 scanLineView.visibility = if (!photoMode && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) View.VISIBLE else View.GONE
-                cameraHint.text = "Режим фотографування тари"
-                cameraHint.visibility = if (photoMode) View.VISIBLE else View.GONE
+                cameraHint.text = ""
+                cameraHint.visibility = View.GONE
                 torchButton.visibility = if (photoMode) View.GONE else View.VISIBLE
                 if (!photoMode) scanButton.text = "Припинити сканування"
 
@@ -1008,8 +1027,8 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putBoolean("photo_mode", photoMode).apply()
 
         previewView.visibility = if (photoMode) View.VISIBLE else View.INVISIBLE
-        cameraHint.text = if (photoMode) "Режим фотографування тари" else "Натисни «Почати сканування»"
-        cameraHint.visibility = if (photoMode) View.VISIBLE else View.GONE
+        cameraHint.text = ""
+        cameraHint.visibility = View.GONE
         scanButton.text = "Почати сканування"
 
         renderModeToggle()

@@ -1639,6 +1639,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         val file = File(directory, filename)
+        val installedVersion = packageManager.getPackageInfo(packageName, 0)
+            .versionName ?: "0"
+        val downloadedParts = version.removePrefix("v").split(".").mapNotNull { it.toIntOrNull() }
+        val installedParts = installedVersion.removePrefix("v").split(".").mapNotNull { it.toIntOrNull() }
+
+        if (downloadedParts.isNotEmpty() &&
+            compareVersions(downloadedParts, installedParts) <= 0
+        ) {
+            file.delete()
+            prefs.edit()
+                .remove("update_ready_filename")
+                .remove("update_ready_version")
+                .apply()
+            writeDiagnosticEvent("UPDATE_READY_DISCARDED installed=$installedVersion ready=$version")
+            return
+        }
+
         if (file.exists() && validateUpdateApk(file, version)) {
             promptToInstallUpdate(file, version)
         } else {

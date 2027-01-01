@@ -577,7 +577,7 @@ class MainActivity : AppCompatActivity() {
         sendButton = Button(this).apply {
             text = "Надіслати"
             styleButton(this, Color.rgb(75, 157, 255), Color.WHITE, 18, 15f)
-            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_whatsapp, null, null, null)
+            setCompoundDrawablesWithIntrinsicBounds(ContextCompat.getDrawable(this@MainActivity, R.drawable.ic_whatsapp), null, null, null)
             compoundDrawablePadding = dp(8)
             gravity = Gravity.CENTER
             setOnClickListener { shareCodes() }

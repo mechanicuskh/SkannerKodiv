@@ -1868,23 +1868,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAbout() {
-        AlertDialog.Builder(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+
+        content.addView(TextView(this).apply {
+            text = "Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.\nВерсія: ${packageManager.getPackageInfo(packageName, 0).versionName}"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(16))
+        })
+
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Про застосунок")
-            .setMessage("Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.\nВерсія: ${packageManager.getPackageInfo(packageName, 0).versionName}")
-            .setItems(arrayOf(
-                "Авторські права",
-                "Експортувати діагностичний журнал",
-                "Перевірити оновлення",
-                "Закрити"
-            )) { dialog, which ->
-                when (which) {
-                    0 -> showCopyright()
-                    1 -> exportDiagnosticLog()
-                    2 -> checkForUpdates()
-                    3 -> dialog.dismiss()
+            .setView(content)
+            .setNegativeButton("Закрити", null)
+            .create()
+
+        fun addActionButton(label: String, action: () -> Unit) {
+            content.addView(Button(this).apply {
+                text = label
+                isAllCaps = false
+                setOnClickListener {
+                    dialog.dismiss()
+                    action()
                 }
-            }
-            .show()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(6)
+            })
+        }
+
+        addActionButton("© Авторські права") { showCopyright() }
+        addActionButton("Експортувати діагностичний журнал") {
+            exportDiagnosticLog()
+        }
+        addActionButton("Перевірити оновлення") {
+            checkForUpdates()
+        }
+
+        dialog.show()
     }
 
     private fun showCopyright() {

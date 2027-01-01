@@ -82,6 +82,59 @@ private class ScanLineView(context: Context) : View(context) {
     }
 }
 
+private class ScanFeedbackView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private fun dp(value: Int) =
+        (value * resources.displayMetrics.density + 0.5f).toInt().toFloat()
+
+    private var feedbackType = 0
+
+    fun showSuccess() = showFeedback(1)
+    fun showDuplicate() = showFeedback(2)
+
+    private fun showFeedback(type: Int) {
+        feedbackType = type
+        visibility = View.VISIBLE
+        invalidate()
+        removeCallbacks(hideFeedback)
+        postDelayed(hideFeedback, 700L)
+    }
+
+    private val hideFeedback = Runnable {
+        visibility = View.GONE
+        feedbackType = 0
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (feedbackType == 0 || width <= 0 || height <= 0) return
+
+        val inset = dp(5)
+        if (feedbackType == 2) {
+            paint.color = Color.argb(220, 255, 35, 45)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp(5)
+            canvas.drawRoundRect(
+                inset, inset, width - inset, height - inset,
+                dp(20), dp(20), paint
+            )
+        } else {
+            paint.color = Color.argb(235, 55, 230, 115)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp(9)
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            val path = android.graphics.Path().apply {
+                moveTo(width * 0.27f, height * 0.52f)
+                lineTo(width * 0.44f, height * 0.68f)
+                lineTo(width * 0.75f, height * 0.34f)
+            }
+            canvas.drawPath(path, paint)
+        }
+    }
+}
+
 class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("scanner_store", MODE_PRIVATE) }
 
@@ -112,6 +165,7 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var previewView: PreviewView
     private lateinit var scanLineView: ScanLineView
+    private lateinit var scanFeedbackView: ScanFeedbackView
     private lateinit var cameraHint: TextView
     private lateinit var status: TextView
     private lateinit var codeRows: LinearLayout
@@ -143,6 +197,35 @@ class MainActivity : AppCompatActivity() {
     private var diagnosticStartMs = 0L
     private val diagnosticFirstFormats = mutableSetOf<Int>()
     private val diagnosticTag = "ScanDiagnostics"
+    private val diagnosticLock = Any()
+
+    private fun writeDiagnosticEvent(event: String) {
+        try {
+            synchronized(diagnosticLock) {
+                val dir = File(filesDir, "diagnostics")
+                if (!dir.exists() && !dir.mkdirs()) return
+
+                val logFile = File(dir, "diagnostics.log")
+                val backupFile = File(dir, "diagnostics.log.1")
+                val maxBytes = 1024L * 1024L
+
+                if (logFile.exists() && logFile.length() >= maxBytes) {
+                    if (backupFile.exists()) backupFile.delete()
+                    logFile.renameTo(backupFile)
+                }
+
+                val timestamp = java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss.SSS",
+                    java.util.Locale.getDefault()
+                ).format(java.util.Date())
+
+                logFile.appendText("$timestamp $event\n", Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            Log.w(diagnosticTag, "Could not write local diagnostic log", e)
+        }
+    }
+
     private val lastProcessedAt = mutableMapOf<String, Long>()
     private val tone by lazy { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) }
 
@@ -333,6 +416,12 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         previewFrame.addView(scanLineView, FrameLayout.LayoutParams(-1, -1))
+        scanFeedbackView = ScanFeedbackView(this).apply {
+            isClickable = false
+            isFocusable = false
+            visibility = View.GONE
+        }
+        previewFrame.addView(scanFeedbackView, FrameLayout.LayoutParams(-1, -1))
         cameraHint = TextView(this).apply {
             text = "Натисни «Почати сканування»"
             textSize = 14f
@@ -486,8 +575,11 @@ class MainActivity : AppCompatActivity() {
             background = rounded(Color.rgb(18, 20, 24), 0)
         }
         sendButton = Button(this).apply {
-            text = "У WhatsApp"
+            text = "Надіслати"
             styleButton(this, Color.rgb(75, 157, 255), Color.WHITE, 18, 15f)
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_whatsapp, null, null, null)
+            compoundDrawablePadding = dp(8)
+            gravity = Gravity.CENTER
             setOnClickListener { shareCodes() }
         }
         bottomBar.addView(sendButton, LinearLayout.LayoutParams(-1, dp(54)))
@@ -740,6 +832,7 @@ class MainActivity : AppCompatActivity() {
             diagnosticStartMs = SystemClock.elapsedRealtime()
             diagnosticFirstFormats.clear()
             Log.i(diagnosticTag, "SCAN_START")
+            writeDiagnosticEvent("SCAN_START")
         }
         cameraStartPending = true
         val requestId = ++cameraRequestId
@@ -807,6 +900,7 @@ class MainActivity : AppCompatActivity() {
                             val elapsed = SystemClock.elapsedRealtime() - diagnosticStartMs
                             val formatName = if (barcode.format == Barcode.FORMAT_QR_CODE) "QR" else "LINEAR_OR_OTHER"
                             Log.i(diagnosticTag, "FIRST_VALID format=$formatName elapsedMs=$elapsed")
+                            writeDiagnosticEvent("FIRST_VALID format=$formatName elapsedMs=$elapsed")
                         }
                         val stabilityKey = "${barcode.format}:$raw"
                         seenThisFrame.add(stabilityKey)
@@ -821,6 +915,7 @@ class MainActivity : AppCompatActivity() {
                             val elapsed = SystemClock.elapsedRealtime() - diagnosticStartMs
                             val formatName = if (barcode.format == Barcode.FORMAT_QR_CODE) "QR" else "LINEAR_OR_OTHER"
                             Log.i(diagnosticTag, "CONFIRMED format=$formatName elapsedMs=$elapsed stableFrames=${next.count}")
+            writeDiagnosticEvent("CONFIRMED format=$formatName elapsedMs=$elapsed stableFrames=${next.count}")
                             next.confirmed = true
                             if (barcode.format == Barcode.FORMAT_QR_CODE) {
                                 confirmedNow.addAll(splitQrPayload(raw))
@@ -922,14 +1017,49 @@ class MainActivity : AppCompatActivity() {
         lastProcessedAt[value] = now
         if (codes.contains(value)) {
             showStatus("КОД ВЖЕ БУВ!", true)
+            writeDiagnosticEvent("CODE_DUPLICATE")
+            scanFeedbackView.showDuplicate()
+            vibrateScanFeedback(true)
             if (soundEnabled) tone.startTone(ToneGenerator.TONE_PROP_NACK, 180)
         } else {
             codes.add(value)
+            writeDiagnosticEvent("CODE_ADDED")
             newCodesThisSession++
             prefs.edit().putStringSet("codes", codes.toSet()).apply()
             showStatus("Новий код: $value", false)
+            scanFeedbackView.showSuccess()
+            vibrateScanFeedback(false)
             if (soundEnabled) tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100)
             refreshList()
+        }
+    }
+
+    private fun vibrateScanFeedback(duplicate: Boolean) {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager)
+                    .defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+            }
+
+            if (!vibrator.hasVibrator()) return
+
+            val timings = if (duplicate) longArrayOf(0, 70, 65, 70) else longArrayOf(0, 100)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(
+                    android.os.VibrationEffect.createWaveform(
+                        timings,
+                        -1
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        } catch (e: Exception) {
+            Log.w("ScanDiagnostics", "Vibration feedback unavailable", e)
         }
     }
 
@@ -959,7 +1089,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshList() {
         codeRows.removeAllViews()
         countBadge.text = "${photos.size} фото · ${codes.size} кодів"
-        sendButton.text = "У WhatsApp"
+        sendButton.text = "Надіслати"
         codes.forEach { code ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1123,6 +1253,7 @@ class MainActivity : AppCompatActivity() {
         if (photoMode) {
             val existingPhotos = photos.map(::File).filter { it.isFile && it.canRead() }
             if (existingPhotos.isEmpty()) { toast("Немає доступних фотографій для надсилання"); return }
+            writeDiagnosticEvent("SHARE_PHOTOS_START count=${existingPhotos.size}")
             try {
                 val uris = ArrayList<android.net.Uri>()
                 existingPhotos.forEach { file ->
@@ -1139,12 +1270,29 @@ class MainActivity : AppCompatActivity() {
                 }
                 startActivity(Intent.createChooser(intent, "Надіслати фотографії"))
             } catch (e: Exception) {
+                writeDiagnosticEvent("SHARE_PHOTOS_ERROR type=${e.javaClass.simpleName}")
                 showStatus("Не вдалося підготувати фотографії для WhatsApp: ${e.localizedMessage ?: "помилка доступу до файлів"}", true)
             }
         } else {
             if (codes.isEmpty()) { toast("Немає кодів для надсилання"); return }
+            writeDiagnosticEvent("SHARE_TEXT_START count=${codes.size}")
             val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, buildShareMessage(codes.size, false)) }
             startActivity(Intent.createChooser(intent, "Надіслати коди"))
+        }
+    }
+
+    private fun warehouseAccusative(name: String): String {
+        val value = name.trim()
+        if (value.length < 2) return value
+
+        return when {
+            value.endsWith("а", ignoreCase = true) ->
+                value.dropLast(1) + if (value.last().isUpperCase()) "У" else "у"
+
+            value.endsWith("я", ignoreCase = true) ->
+                value.dropLast(1) + if (value.last().isUpperCase()) "Ю" else "ю"
+
+            else -> value
         }
     }
 
@@ -1152,10 +1300,11 @@ class MainActivity : AppCompatActivity() {
         val returnable = returnableCheckbox.isChecked
         val moving = moveCheckbox.isChecked
         val operation = when { returnable -> "Здано"; moving -> "Переміщено"; else -> "Отримано" }
+        val warehouse = warehouseAccusative(selectedWarehouse)
         val header = when {
             returnable -> "*Здача тари з-під $selectedMeans*"
-            moving -> "*Переміщення тари з-під $selectedMeans на $selectedWarehouse*"
-            else -> "*${selectedMeans}* на *${selectedWarehouse}*"
+            moving -> "*Переміщення тари з-під $selectedMeans на $warehouse*"
+            else -> "*${selectedMeans}* на *${warehouse}*"
         }
         val countLine = "*$operation: $count*"
         return if (forPhotos) "$header\n\n$countLine" else "$header\n\n$countLine\n\n" + codes.joinToString("\n")
@@ -1237,6 +1386,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Перевіряємо оновлення...", Toast.LENGTH_SHORT).show()
         }
 
+        writeDiagnosticEvent("UPDATE_CHECK_START automatic=$automatic")
         Thread {
             try {
                 val url = URL(
@@ -1255,6 +1405,7 @@ class MainActivity : AppCompatActivity() {
 
                 val release = JSONObject(response)
                 val tag = release.optString("tag_name").removePrefix("v")
+                writeDiagnosticEvent("UPDATE_CHECK_RESULT version=$tag")
                 val notes = release.optString("body").ifBlank { "Опис змін відсутній." }
                 val assets = release.getJSONArray("assets")
 
@@ -1317,6 +1468,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
+                writeDiagnosticEvent("UPDATE_CHECK_ERROR type=${e.javaClass.simpleName}")
                 runOnUiThread {
                     if (!automatic && !isFinishing && !isDestroyed) {
                         Toast.makeText(
@@ -1672,13 +1824,49 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
     }
+    private fun exportDiagnosticLog() {
+        try {
+            val logFile = File(filesDir, "diagnostics/diagnostics.log")
+            if (!logFile.exists() || logFile.length() == 0L) {
+                Toast.makeText(this, "Діагностичний журнал поки порожній", Toast.LENGTH_LONG).show()
+                return
+            }
+
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                logFile
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Діагностичний журнал Сканера QR та штрихкодів")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Експортувати діагностичний журнал"))
+        } catch (e: Exception) {
+            Log.e(diagnosticTag, "Diagnostic log export failed", e)
+            Toast.makeText(this, "Не вдалося експортувати журнал", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun showAbout() {
         AlertDialog.Builder(this)
             .setTitle("Про застосунок")
             .setMessage("Сканер QR та штрихкодів\nПакетне сканування QR-кодів і штрихкодів. Працює без інтернету.\nВерсія: ${packageManager.getPackageInfo(packageName, 0).versionName}")
-            .setNeutralButton("Авторські права") { _, _ -> showCopyright() }
-            .setNegativeButton("Перевірити оновлення") { _, _ -> checkForUpdates() }
-            .setPositiveButton("Закрити", null)
+            .setItems(arrayOf(
+                "Авторські права",
+                "Експортувати діагностичний журнал",
+                "Перевірити оновлення",
+                "Закрити"
+            )) { dialog, which ->
+                when (which) {
+                    0 -> showCopyright()
+                    1 -> exportDiagnosticLog()
+                    2 -> checkForUpdates()
+                    3 -> dialog.dismiss()
+                }
+            }
             .show()
     }
 
